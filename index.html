@@ -26,7 +26,7 @@
 
     <main class="flex-grow max-w-md w-full mx-auto p-4 space-y-6">
 
-        <!-- ZAKŁADKA: INSTRUKCJA PAROWANIA -->
+      <!-- ZAKŁADKA: INSTRUKCJA PAROWANIA -->
         <section id="guide-section" class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 space-y-4 hidden">
             <div class="flex justify-between items-center border-b pb-3">
                 <h2 class="text-lg font-bold text-slate-800">Instrukcja parowania</h2>
@@ -38,15 +38,15 @@
                 <ol class="list-decimal list-inside space-y-2 text-xs leading-relaxed text-slate-600">
                     <li><strong class="text-slate-800">Włącz tryb parowania na płytce:</strong> naciśnij przycisk parowania na ESP32-C3 Zero. Dioda LED zacznie migać, a płytka uruchomi własną sieć Wi-Fi.</li>
                     <li><strong class="text-slate-800">Połącz się z Wi-Fi płytki:</strong> w telefonie lub laptopie wejdź w ustawienia Wi-Fi i połącz się z siecią nadawaną przez ESP32.</li>
-                    <li><strong class="text-slate-800">Otwórz stronę płytki i kliknij SPARUJ:</strong> wejdź w przeglądarce na adres <span class="font-mono bg-slate-100 px-1.5 py-0.5 rounded">http://192.168.4.1</span> i kliknij przycisk <strong>SPARUJ</strong>.</li>
-                    <li><strong class="text-slate-800">Wklej kod na stronie SmartRocket:</strong> ekran płytki wyświetli krótki kod parowania. Przełącz się z powrotem na stronę SmartRocket, wejdź w wybraną grupę i wklej kod w polu parowania.</li>
+                    <li><strong class="text-slate-800">Wpisz dane Wi-Fi i kliknij SPARUJ:</strong> wejdź w przeglądarce na adres <span class="font-mono bg-slate-100 px-1.5 py-0.5 rounded">http://192.168.4.1</span>, wpisz nazwę (SSID) i hasło swojej sieci Wi-Fi (2,4 GHz) oraz kliknij przycisk <strong>SPARUJ</strong>.</li>
+                    <li><strong class="text-slate-800">Odczytaj kod na ekranie telefonu/laptopa i wklej go tutaj:</strong> płytka nie ma wyświetlacza, więc kod parowania wygeneruje i pokaże bezpośrednio strona <span class="font-mono bg-slate-100 px-1.5 py-0.5 rounded">192.168.4.1</span> po kliknięciu <strong>SPARUJ</strong>. Przełącz się z powrotem na SmartRocket, wejdź w wybraną grupę i wklej ten kod w polu parowania.</li>
                 </ol>
             </div>
 
-            <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-1.5">
-                <h3 class="font-semibold text-amber-900 text-sm">2. Jak podpiąć ESP32 do internetu</h3>
-                <p class="text-xs text-amber-800 leading-relaxed">
-                    [WYPEŁNIACZ — DOCELOWY SPOSÓB PODPIĘCIA ESP32 DO INTERNETU W TRAKCIE USTALANIA. Tutaj trafi krótka instrukcja dla użytkownika końcowego, gdy wybierzemy ostateczny mechanizm łączenia płytki z siecią/internetem.]
+            <div class="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 space-y-1.5">
+                <h3 class="font-semibold text-indigo-950 text-sm">2. Jak podpiąć ESP32 do internetu</h3>
+                <p class="text-xs text-indigo-900 leading-relaxed">
+                    Podczas kroku 3 na stronie <span class="font-mono bg-white px-1 py-0.5 rounded">http://192.168.4.1</span> wpisujesz nazwę oraz hasło swojego routera Wi-Fi (2,4 GHz). Po kliknięciu <strong>SPARUJ</strong> ESP32-C3 Zero zapisuje te dane w pamięci NVS, wyłącza własną sieć parowania (aby nie grzać układu) i łączy się z Twoim internetem, aby komunikować się z brokerem MQTT.
                 </p>
             </div>
 
