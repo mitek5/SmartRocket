@@ -3,6 +3,516 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sterownik ESP32 PWA</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#4f46e5">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+
+    <!-- NAGŁÓWEK -->
+    <header class="bg-indigo-600 text-white shadow-md py-4 px-6 flex justify-between items-center">
+        <div>
+            <h1 class="text-xl font-bold tracking-wide cursor-pointer" onclick="goHome()">⚡ ESP32 Control PWA</h1>
+            <p id="mqtt-status-badge" class="text-[11px] text-indigo-200">MQTT: rozłączony</p>
+        </div>
+        <div class="flex items-center space-x-2">
+            <span id="logged-user-badge" class="text-xs bg-indigo-500 px-2.5 py-1 rounded hidden"></span>
+            <button id="logout-btn" onclick="logoutUser()" class="text-xs bg-indigo-700 hover:bg-indigo-800 px-3 py-1 rounded transition hidden">Wyloguj</button>
+        </div>
+    </header>
+
+    <main class="flex-grow max-w-md w-full mx-auto p-4 space-y-6">
+
+        <!-- WIDOK 0: LOGOWANIE UŻYTKOWNIKA -->
+        <section id="login-section" class="bg-white p-6 rounded-2xl shadow-sm border border-slate-100 space-y-4">
+            <h2 class="text-lg font-semibold text-slate-700">Zaloguj się do systemu</h2>
+            <p class="text-xs text-slate-500">Wybierz profil użytkownika (np. A lub B) oraz podaj ID swojego ESP32.</p>
+            <div>
+                <label class="block text-sm font-medium text-slate-600 mb-1">Nazwa użytkownika (login):</label>
+                <input type="text" id="login-username" class="w-full px-3 py-2 border rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none" placeholder="np. Użytkownik A">
+            </div>
+            <div>
+                <label class="block text-sm font-medium text-slate-600 mb-1">ID Twojego ESP32:</label>
+                <input type="text" id="login-device-id" class="w-full px-3 py-2 border rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none" placeholder="np. esp32_a">
+            </div>
+            <button onclick="loginUser()" class="w-full bg-indigo-600 text-white font-medium py-2.5 rounded-xl hover:bg-indigo-700 transition">Zaloguj i połącz</button>
+        </section>
+
+        <!-- WIDOK 1: LISTA GRUP (EKRAN STARTOWY PO ZALOGOWANIU) -->
+        <section id="groups-list-section" class="space-y-4 hidden">
+            <div class="bg-white p-4 rounded-2xl border border-slate-100 flex justify-between items-center">
+                <div>
+                    <p class="text-xs text-slate-400">Twoje urządzenie lokalne</p>
+                    <p id="my-device-label" class="font-bold text-slate-700 text-sm"></p>
+                </div>
+                <span class="text-xs bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full font-medium">Para aktywna</span>
+            </div>
+
+            <div class="flex justify-between items-center">
+                <h2 class="text-lg font-semibold text-slate-700">Twoje grupy urządzeń</h2>
+                <button onclick="showCreateGroupModal()" class="text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-medium px-3 py-2 rounded-xl transition shadow-sm">+ Nowa grupa</button>
+            </div>
+            <div id="groups-container" class="space-y-3"></div>
+        </section>
+
+        <!-- MODAL TWORZENIA GRUPY -->
+        <section id="create-group-section" class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 space-y-4 hidden">
+            <div class="flex justify-between items-center">
+                <h2 class="text-lg font-semibold text-slate-700">Nowa Grupa ESP32</h2>
+                <button onclick="goHome()" class="text-xs text-slate-400 hover:text-slate-600">Anuluj</button>
+            </div>
+            <div>
+                <label class="block text-sm font-medium text-slate-600 mb-1">Nazwa grupy:</label>
+                <input type="text" id="group-name" class="w-full px-3 py-2 border rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none" placeholder="np. Dom i Garaż">
+            </div>
+            <div>
+                <label class="block text-sm font-medium text-slate-600 mb-1">Członkowie i ich ESP32 (format: User:device_id):</label>
+                <input type="text" id="group-members" class="w-full px-3 py-2 border rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none" placeholder="Użytkownik A:esp32_a, Użytkownik B:esp32_b">
+                <p class="text-[11px] text-slate-400 mt-1">Każda osoba w grupie będzie mogła sterować wymienionymi urządzeniami.</p>
+            </div>
+            <button onclick="createGroup()" class="w-full bg-indigo-600 text-white font-medium py-2.5 rounded-xl hover:bg-indigo-700 transition">Utwórz grupę</button>
+        </section>
+
+        <!-- WIDOK 2: PANEL STEROWANIA GRUPĄ -->
+        <div id="main-panel" class="space-y-6 hidden">
+            
+            <div class="bg-indigo-50 border border-indigo-100 p-4 rounded-2xl flex justify-between items-center">
+                <div>
+                    <button onclick="goHome()" class="text-xs text-indigo-600 hover:underline font-medium mb-1 block">← Wróć do listy grup</button>
+                    <h3 id="display-group-name" class="font-bold text-indigo-900 text-lg"></h3>
+                    <p id="display-members" class="text-xs text-indigo-600"></p>
+                </div>
+                <div class="flex flex-col items-end space-y-1">
+                    <button onclick="openMembersModal()" class="text-xs bg-indigo-600 text-white font-medium px-2.5 py-1 rounded shadow-sm hover:bg-indigo-700 transition">Skład grupy</button>
+                    <button onclick="deleteCurrentGroup()" class="text-xs text-rose-500 hover:text-rose-700 font-medium bg-white px-2 py-0.5 rounded border border-rose-100">Usuń grupę</button>
+                </div>
+            </div>
+
+            <!-- MODAL ZARZĄDZANIA SKŁADEM GRUPY -->
+            <section id="members-modal-section" class="bg-white p-5 rounded-2xl shadow-sm border border-indigo-200 space-y-4 hidden">
+                <div class="flex justify-between items-center">
+                    <h2 class="text-lg font-semibold text-slate-700">Użytkownicy i ESP32 w grupie</h2>
+                    <button onclick="closeMembersModal()" class="text-xs text-slate-400 hover:text-slate-600">Zamknij</button>
+                </div>
+                <div class="space-y-2">
+                    <input type="text" id="new-member-user" class="w-full px-3 py-2 border rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none" placeholder="Nazwa użytkownika (np. Użytkownik B)">
+                    <div class="flex space-x-2">
+                        <input type="text" id="new-member-device" class="flex-grow px-3 py-2 border rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none" placeholder="ID urządzenia (np. esp32_b)">
+                        <button onclick="addMemberToGroup()" class="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium px-4 py-2 rounded-xl transition">Dodaj</button>
+                    </div>
+                </div>
+                <div class="space-y-2 pt-2 border-t">
+                    <p class="text-xs text-slate-500">Aktywne pary w grupie:</p>
+                    <div id="members-list-edit" class="space-y-2"></div>
+                </div>
+            </section>
+
+            <!-- PANEL STEROWANIA PINAMI WYBRANEGO ESP32 -->
+            <section class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 space-y-4">
+                <div>
+                    <label class="block text-sm font-medium text-slate-600 mb-1">Wybierz docelowe ESP32 z grupy:</label>
+                    <select id="target-device-select" onchange="onTargetDeviceChange()" class="w-full px-3 py-2 border rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white font-medium text-slate-700"></select>
+                </div>
+
+                <div class="flex justify-between items-center pt-2 border-t">
+                    <h2 class="text-base font-semibold text-slate-700">Sterowanie pinami GPIO</h2>
+                    <span id="device-ack-status" class="text-xs text-slate-400">Oczekiwanie na stan...</span>
+                </div>
+
+                <!-- LISTA PINÓW DO PRZEŁĄCZANIA -->
+                <div id="pins-control-list" class="space-y-3"></div>
+            </section>
+
+            <!-- DZIENNIK KOMEND -->
+            <section class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 space-y-3">
+                <h2 class="text-lg font-semibold text-slate-700">Ostatnie zdarzenia MQTT</h2>
+                <div id="history-list" class="space-y-2 divide-y divide-slate-100 text-xs"></div>
+            </section>
+
+        </div>
+    </main>
+
+    <script>
+        // --- KONFIGURACJA BROKERA MQTT (WebSockets TLS) ---
+        // Docelowo podmień na swój darmowy klaster HiveMQ Cloud lub EMQX Serverless z loginem i hasłem
+        const MQTT_BROKER_URL = 'wss://broker.hivemq.com:8884/mqtt';
+        const TOPIC_PREFIX = 'mitek5_esp32_app/v1';
+
+        const DEFAULT_PINS = [
+            { pin: 2, label: 'GPIO 2 (Wbudowana dioda LED)' },
+            { pin: 4, label: 'GPIO 4 (Przekaźnik 1)' },
+            { pin: 5, label: 'GPIO 5 (Przekaźnik 2)' },
+            { pin: 18, label: 'GPIO 18 (Wyjście AUX)' }
+        ];
+
+        let mqttClient = null;
+        let currentUser = JSON.parse(sessionStorage.getItem('esp_current_user')) || null;
+        let appData = JSON.parse(localStorage.getItem('esp_groups_data')) || {
+            groups: [
+                {
+                    id: 1,
+                    name: 'Grupa Testowa A + B',
+                    members: [
+                        { user: 'Użytkownik A', deviceId: 'esp32_a' },
+                        { user: 'Użytkownik B', deviceId: 'esp32_b' }
+                    ]
+                }
+            ],
+            activeGroupId: null,
+            deviceStates: {}, // np. { esp32_a: { "2": 1, "4": 0 } }
+            logs: []
+        };
+
+        window.onload = function() {
+            if (currentUser) {
+                initAppAfterLogin();
+            } else {
+                showLoginView();
+            }
+        };
+
+        function saveState() {
+            localStorage.setItem('esp_groups_data', JSON.stringify(appData));
+        }
+
+        // --- LOGOWANIE ---
+        function loginUser() {
+            const username = document.getElementById('login-username').value.trim();
+            const deviceId = document.getElementById('login-device-id').value.trim();
+
+            if (!username || !deviceId) {
+                alert('Podaj nazwę użytkownika oraz ID swojego ESP32.');
+                return;
+            }
+
+            currentUser = { username, deviceId };
+            sessionStorage.setItem('esp_current_user', JSON.stringify(currentUser));
+            initAppAfterLogin();
+        }
+
+        function logoutUser() {
+            sessionStorage.removeItem('esp_current_user');
+            currentUser = null;
+            if (mqttClient) {
+                mqttClient.end();
+                mqttClient = null;
+            }
+            showLoginView();
+        }
+
+        function showLoginView() {
+            document.getElementById('login-section').classList.remove('hidden');
+            document.getElementById('groups-list-section').classList.add('hidden');
+            document.getElementById('create-group-section').classList.add('hidden');
+            document.getElementById('main-panel').classList.add('hidden');
+            document.getElementById('logged-user-badge').classList.add('hidden');
+            document.getElementById('logout-btn').classList.add('hidden');
+        }
+
+        function initAppAfterLogin() {
+            document.getElementById('login-section').classList.add('hidden');
+            document.getElementById('logged-user-badge').innerText = `${currentUser.username} (${currentUser.deviceId})`;
+            document.getElementById('logged-user-badge').classList.remove('hidden');
+            document.getElementById('logout-btn').classList.remove('hidden');
+            document.getElementById('my-device-label').innerText = `${currentUser.username} → ${currentUser.deviceId}`;
+
+            connectMqtt();
+            goHome();
+        }
+
+        // --- POŁĄCZENIE MQTT ---
+        function connectMqtt() {
+            const statusBadge = document.getElementById('mqtt-status-badge');
+            statusBadge.innerText = 'MQTT: łączenie...';
+
+            mqttClient = mqtt.connect(MQTT_BROKER_URL, {
+                clientId: 'web_' + currentUser.username.replace(/\s+/g, '_') + '_' + Math.random().toString(16).slice(2, 8),
+                clean: true,
+                reconnectPeriod: 2000
+            });
+
+            mqttClient.on('connect', () => {
+                statusBadge.innerText = 'MQTT: połączono (online)';
+                statusBadge.className = 'text-[11px] text-emerald-200 font-medium';
+                // Subskrybuj potwierdzenia stanu ze wszystkich urządzeń w aplikacji
+                mqttClient.subscribe(`${TOPIC_PREFIX}/groups/+/devices/+/state`);
+            });
+
+            mqttClient.on('reconnect', () => {
+                statusBadge.innerText = 'MQTT: ponowne łączenie...';
+                statusBadge.className = 'text-[11px] text-amber-200';
+            });
+
+            mqttClient.on('error', (err) => {
+                console.error('MQTT error:', err);
+                statusBadge.innerText = 'MQTT: błąd połączenia';
+                statusBadge.className = 'text-[11px] text-rose-200';
+            });
+
+            mqttClient.on('message', (topic, message) => {
+                // Format tematu: {TOPIC_PREFIX}/groups/{groupId}/devices/{deviceId}/state
+                const parts = topic.split('/');
+                const deviceId = parts[parts.length - 2];
+                try {
+                    const payload = JSON.parse(message.toString());
+                    appData.deviceStates[deviceId] = payload.pins || payload;
+                    saveState();
+
+                    const selectedDevice = document.getElementById('target-device-select')?.value;
+                    if (selectedDevice === deviceId) {
+                        document.getElementById('device-ack-status').innerText = '✓ Potwierdzono przez ESP32';
+                        document.getElementById('device-ack-status').className = 'text-xs text-emerald-600 font-medium';
+                        renderPinsControl();
+                    }
+                    addLog(`ESP32 [${deviceId}] potwierdziło stan: ${JSON.stringify(appData.deviceStates[deviceId])}`);
+                } catch (e) {
+                    console.warn('Nieprawidłowy JSON z ESP32:', message.toString());
+                }
+            });
+        }
+
+        // --- NAWIGACJA I GRUPY ---
+        function goHome() {
+            appData.activeGroupId = null;
+            saveState();
+            closeMembersModal();
+            document.getElementById('groups-list-section').classList.remove('hidden');
+            document.getElementById('create-group-section').classList.add('hidden');
+            document.getElementById('main-panel').classList.add('hidden');
+            renderGroupsList();
+        }
+
+        function showCreateGroupModal() {
+            document.getElementById('groups-list-section').classList.add('hidden');
+            document.getElementById('create-group-section').classList.remove('hidden');
+            document.getElementById('group-name').value = '';
+            document.getElementById('group-members').value = `${currentUser.username}:${currentUser.deviceId}, `;
+        }
+
+        function renderGroupsList() {
+            const container = document.getElementById('groups-container');
+            if (appData.groups.length === 0) {
+                container.innerHTML = `
+                    <div class="bg-white p-6 rounded-2xl border border-slate-100 text-center space-y-3">
+                        <p class="text-sm text-slate-500">Brak grup. Utwórz pierwszą grupę urządzeń!</p>
+                    </div>
+                `;
+                return;
+            }
+
+            container.innerHTML = appData.groups.map(group => {
+                const membersText = group.members.map(m => `${m.user} (${m.deviceId})`).join(', ');
+                return `
+                    <div onclick="openGroup(${group.id})" class="bg-white p-4 rounded-2xl shadow-sm border border-slate-100 hover:border-indigo-300 transition cursor-pointer flex justify-between items-center">
+                        <div>
+                            <h3 class="font-bold text-slate-800 text-base">${group.name}</h3>
+                            <p class="text-xs text-slate-500">${membersText}</p>
+                        </div>
+                        <span class="text-xs font-semibold bg-indigo-50 text-indigo-700 px-2.5 py-1 rounded-full">${group.members.length} urz.</span>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function createGroup() {
+            const name = document.getElementById('group-name').value.trim();
+            const raw = document.getElementById('group-members').value.trim();
+
+            if (!name || !raw) {
+                alert('Podaj nazwę grupy oraz członków w formacie Użytkownik:device_id');
+                return;
+            }
+
+            const members = raw.split(',').map(item => {
+                const [u, d] = item.split(':').map(s => s.trim());
+                return (u && d) ? { user: u, deviceId: d } : null;
+            }).filter(Boolean);
+
+            if (members.length === 0) {
+                alert('Wprowadź poprawny format, np. Użytkownik A:esp32_a, Użytkownik B:esp32_b');
+                return;
+            }
+
+            const newGroup = { id: Date.now(), name, members };
+            appData.groups.push(newGroup);
+            appData.activeGroupId = newGroup.id;
+            saveState();
+
+            document.getElementById('create-group-section').classList.add('hidden');
+            document.getElementById('main-panel').classList.remove('hidden');
+            renderActiveGroup();
+        }
+
+        function openGroup(id) {
+            appData.activeGroupId = id;
+            saveState();
+            closeMembersModal();
+            document.getElementById('groups-list-section').classList.add('hidden');
+            document.getElementById('create-group-section').classList.add('hidden');
+            document.getElementById('main-panel').classList.remove('hidden');
+            renderActiveGroup();
+        }
+
+        function deleteCurrentGroup() {
+            if (confirm('Czy na pewno chcesz usunąć tę grupę?')) {
+                appData.groups = appData.groups.filter(g => g.id !== appData.activeGroupId);
+                goHome();
+            }
+        }
+
+        function getActiveGroup() {
+            return appData.groups.find(g => g.id === appData.activeGroupId);
+        }
+
+        // --- SKŁAD GRUPY ---
+        function openMembersModal() {
+            document.getElementById('members-modal-section').classList.remove('hidden');
+            renderMembersEditList();
+        }
+
+        function closeMembersModal() {
+            document.getElementById('members-modal-section').classList.add('hidden');
+        }
+
+        function renderMembersEditList() {
+            const group = getActiveGroup();
+            const container = document.getElementById('members-list-edit');
+            container.innerHTML = group.members.map((m, idx) => `
+                <div class="flex justify-between items-center text-sm py-1.5 border-b border-slate-50">
+                    <span class="font-medium text-slate-700">${m.user} <span class="text-xs text-indigo-600">(${m.deviceId})</span></span>
+                    <button onclick="removeMemberFromGroup(${idx})" class="text-xs bg-rose-50 hover:bg-rose-100 text-rose-600 px-2 py-1 rounded transition font-medium">Usuń</button>
+                </div>
+            `).join('');
+        }
+
+        function addMemberToGroup() {
+            const group = getActiveGroup();
+            const user = document.getElementById('new-member-user').value.trim();
+            const deviceId = document.getElementById('new-member-device').value.trim();
+
+            if (!user || !deviceId) {
+                alert('Podaj nazwę użytkownika oraz ID jego ESP32.');
+                return;
+            }
+
+            group.members.push({ user, deviceId });
+            saveState();
+            document.getElementById('new-member-user').value = '';
+            document.getElementById('new-member-device').value = '';
+            renderMembersEditList();
+            renderActiveGroup();
+        }
+
+        function removeMemberFromGroup(index) {
+            const group = getActiveGroup();
+            if (group.members.length <= 1) {
+                alert('Grupa musi zawierać przynajmniej jedno urządzenie.');
+                return;
+            }
+            group.members.splice(index, 1);
+            saveState();
+            renderMembersEditList();
+            renderActiveGroup();
+        }
+
+        // --- STEROWANIE PINAMI ESP32 ---
+        function renderActiveGroup() {
+            const group = getActiveGroup();
+            if (!group) return goHome();
+
+            document.getElementById('display-group-name').innerText = group.name;
+            document.getElementById('display-members').innerText = 'Członkowie: ' + group.members.map(m => `${m.user} (${m.deviceId})`).join(', ');
+
+            const select = document.getElementById('target-device-select');
+            select.innerHTML = group.members.map(m =>
+                `<option value="${m.deviceId}">${m.deviceId} — właściciel: ${m.user}</option>`
+            ).join('');
+
+            renderPinsControl();
+            renderLogs();
+        }
+
+        function onTargetDeviceChange() {
+            document.getElementById('device-ack-status').innerText = 'Przełączono urządzenie';
+            document.getElementById('device-ack-status').className = 'text-xs text-slate-400';
+            renderPinsControl();
+        }
+
+        function renderPinsControl() {
+            const deviceId = document.getElementById('target-device-select').value;
+            const currentPins = appData.deviceStates[deviceId] || {};
+            const container = document.getElementById('pins-control-list');
+
+            container.innerHTML = DEFAULT_PINS.map(item => {
+                const isOn = currentPins[item.pin] === 1;
+                return `
+                    <div class="flex items-center justify-between p-3 rounded-xl border ${isOn ? 'bg-emerald-50 border-emerald-200' : 'bg-slate-50 border-slate-200'}">
+                        <div>
+                            <p class="text-sm font-semibold text-slate-800">${item.label}</p>
+                            <p class="text-xs text-slate-500">Stan: <span class="font-bold ${isOn ? 'text-emerald-600' : 'text-slate-500'}">${isOn ? 'WŁĄCZONY (1)' : 'WYŁĄCZONY (0)'}</span></p>
+                        </div>
+                        <button onclick="togglePin('${deviceId}', ${item.pin}, ${isOn ? 0 : 1})"
+                            class="px-4 py-2 rounded-xl text-xs font-semibold text-white transition shadow-sm ${isOn ? 'bg-rose-500 hover:bg-rose-600' : 'bg-emerald-600 hover:bg-emerald-700'}">
+                            ${isOn ? 'Wyłącz' : 'Włącz'}
+                        </button>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function togglePin(deviceId, pinNumber, newState) {
+            const group = getActiveGroup();
+            if (!group || !mqttClient || !mqttClient.connected) {
+                alert('Brak połączenia z brokerem MQTT.');
+                return;
+            }
+
+            // Aktualizacja optymistyczna w UI
+            if (!appData.deviceStates[deviceId]) appData.deviceStates[deviceId] = {};
+            appData.deviceStates[deviceId][pinNumber] = newState;
+            saveState();
+            renderPinsControl();
+
+            // Publikacja komendy na temat docelowego ESP32 z flagą retain: true
+            const topic = `${TOPIC_PREFIX}/groups/${group.id}/devices/${deviceId}/cmd`;
+            const payload = JSON.stringify({
+                by: currentUser.username,
+                pins: appData.deviceStates[deviceId],
+                ts: Date.now()
+            });
+
+            mqttClient.publish(topic, payload, { qos: 1, retain: true });
+
+            document.getElementById('device-ack-status').innerText = 'Wysłano komendę...';
+            document.getElementById('device-ack-status').className = 'text-xs text-amber-600';
+            addLog(`${currentUser.username} → [${deviceId}] GPIO ${pinNumber} = ${newState}`);
+        }
+
+        function addLog(text) {
+            const time = new Date().toLocaleTimeString('pl-PL');
+            appData.logs.unshift(`[${time}] ${text}`);
+            if (appData.logs.length > 15) appData.logs.pop();
+            saveState();
+            renderLogs();
+        }
+
+        function renderLogs() {
+            const container = document.getElementById('history-list');
+            if (appData.logs.length === 0) {
+                container.innerHTML = '<p class="text-slate-400">Brak zdarzeń w bieżącej sesji.</p>';
+                return;
+            }
+            container.innerHTML = appData.logs.map(l => `<div class="py-1.5 text-slate-600">${l}</div>`).join('');
+        }
+    </script>
+</body>
+</html><!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Rozliczenia ze znajomymi</title>
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#4f46e5">
