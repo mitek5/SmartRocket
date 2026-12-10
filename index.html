@@ -429,16 +429,13 @@
     // Nazwy (pierwsza kolumna) muszą być takie same jak w kodzie ESP32
     const OUTPUTS = [
       ["rgb10", "Dioda RGB (GPIO10)"],
-      ["rgb8", "Dioda RGB (GPIO8)"],
       ["p0", "GPIO0"],
       ["p1", "GPIO1"],
       ["p3", "GPIO3"],
       ["p4", "GPIO4"],
       ["p5", "GPIO5"],
       ["p6", "GPIO6"],
-      ["p7", "GPIO7"],
-      ["p8", "GPIO8 (zwykła dioda)"],
-      ["p10", "GPIO10 (stan 0/1)"]
+      ["p7", "GPIO7"]
     ];
     // wyjścia korzystające z tego samego pinu
     const SHARED = { rgb10: "p10", p10: "rgb10", rgb8: "p8", p8: "rgb8" };
