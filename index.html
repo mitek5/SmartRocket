@@ -12,7 +12,8 @@
       onAuthStateChanged,
       signInWithEmailAndPassword,
       createUserWithEmailAndPassword,
-      signOut
+      signOut,
+      updateProfile
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
     import {
       getFirestore,
@@ -25,7 +26,11 @@
       where,
       arrayUnion,
       writeBatch,
-      Timestamp
+      Timestamp,
+      updateDoc,
+      getDocs,
+      arrayRemove,
+      deleteField
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
     // Wklej tutaj swój firebaseConfig z projektu Firebase.
@@ -58,6 +63,8 @@
     let unsubGroups = null;
     let unsubDevices = null;
     let currentStateTopic = null;
+    let listenedGroupId = null;
+    const nickSent = new Map();
 
     const authView = document.getElementById("authView");
     const appView = document.getElementById("appView");
@@ -65,7 +72,8 @@
     const registerBtn = document.getElementById("registerBtn");
     const logoutBtn = document.getElementById("logoutBtn");
     const authMsg = document.getElementById("authMsg");
-    const userEmailEl = document.getElementById("userEmail");
+    const nickBtn = document.getElementById("nickBtn");
+    const nickInput = document.getElementById("nickInput");
     const mqttBadge = document.getElementById("mqttBadge");
     const statusMsg = document.getElementById("statusMsg");
 
@@ -204,17 +212,16 @@
           }
           renderGroups();
           renderGroupWorkspace();
-          if (selectedGroupId) {
-            listenGroupDevices(selectedGroupId);
-          } else {
-            listenGroupDevices(null);
-          }
+          syncNicks();
+          // nie resetuj listy urządzeń, gdy zmieniają się tylko dane grupy
+          if (selectedGroupId !== listenedGroupId) listenGroupDevices(selectedGroupId);
         },
         (err) => showStatus("Błąd odczytu grup: " + err.message)
       );
     }
 
     function listenGroupDevices(groupId) {
+      listenedGroupId = groupId;
       if (unsubDevices) {
         unsubDevices();
         unsubDevices = null;
@@ -285,6 +292,38 @@
       noGroupHint.style.display = "none";
       insideGroupPanel.style.display = "block";
       activeGroupHeading.textContent = `Grupa: ${grp.name || grp.id}`;
+      renderMembers(grp);
+
+      const isOwner = grp.ownerUid === currentUser?.uid;
+      ["inviteBtn", "renameGroupBtn", "deleteGroupBtn"].forEach((id) => {
+        document.getElementById(id).hidden = !isOwner;
+      });
+      document.getElementById("leaveGroupBtn").hidden = isOwner;
+    }
+
+    function renderMembers(grp) {
+      const list = document.getElementById("memberList");
+      list.innerHTML = "";
+      (grp.memberUids || []).forEach((uid) => {
+        const chip = document.createElement("span");
+        chip.className = "member";
+        const owner = uid === grp.ownerUid ? "👑 " : "";
+        const me = uid === currentUser?.uid ? " (Ty)" : "";
+        chip.textContent = owner + (grp.memberNicks?.[uid] || "bez nicku") + me;
+        list.appendChild(chip);
+      });
+    }
+
+    // każdy zapisuje w grupach tylko własny nick
+    function syncNicks() {
+      const nick = auth.currentUser?.displayName?.slice(0, 24);
+      if (!nick || !currentUser) return;
+      groups.forEach((grp) => {
+        if (grp.memberNicks?.[currentUser.uid] === nick || nickSent.get(grp.id) === nick) return;
+        nickSent.set(grp.id, nick); // jedna próba, bez pętli po błędzie
+        updateDoc(doc(db, "groups", grp.id), { [`memberNicks.${currentUser.uid}`]: nick })
+          .catch((err) => showStatus("Błąd zapisu nicku w grupie: " + err.message));
+      });
     }
 
     function renderDevices() {
@@ -470,6 +509,63 @@
       });
     });
 
+    // ---- Zarządzanie grupą ----
+    const selectedGroup = () => groups.find((g) => g.id === selectedGroupId);
+
+    // przestaje nasłuchiwać grupy, zanim stracimy do niej dostęp
+    function closeGroup() {
+      selectedGroupId = null;
+      listenGroupDevices(null);
+      renderGroups();
+      renderGroupWorkspace();
+    }
+
+    document.getElementById("renameGroupBtn").addEventListener("click", async () => {
+      const grp = selectedGroup();
+      if (!grp) return;
+      const name = prompt("Nowa nazwa grupy:", grp.name)?.trim().slice(0, 40);
+      if (!name || name === grp.name) return;
+      try {
+        await updateDoc(doc(db, "groups", grp.id), { name });
+        showStatus(`Zmieniono nazwę na „${name}”.`);
+      } catch (err) {
+        showStatus("Błąd zmiany nazwy: " + err.message);
+      }
+    });
+
+    document.getElementById("deleteGroupBtn").addEventListener("click", async () => {
+      const grp = selectedGroup();
+      if (!grp || !confirm(`Usunąć grupę „${grp.name}” razem z listą urządzeń? Tego nie da się cofnąć.`)) return;
+      try {
+        const devSnap = await getDocs(collection(db, "groups", grp.id, "devices"));
+        const batch = writeBatch(db);
+        devSnap.forEach((d) => batch.delete(d.ref));
+        batch.delete(doc(db, "groups", grp.id));
+        closeGroup();
+        await batch.commit();
+        showStatus(`Usunięto grupę „${grp.name}”.`);
+      } catch (err) {
+        showStatus("Błąd usuwania grupy: " + err.message);
+      }
+    });
+
+    document.getElementById("leaveGroupBtn").addEventListener("click", async () => {
+      const grp = selectedGroup();
+      if (!grp || !confirm(`Opuścić grupę „${grp.name}”?`)) return;
+      const uid = currentUser.uid;
+      try {
+        closeGroup();
+        nickSent.delete(grp.id);
+        await updateDoc(doc(db, "groups", grp.id), {
+          memberUids: arrayRemove(uid),
+          [`memberNicks.${uid}`]: deleteField()
+        });
+        showStatus(`Opuszczono grupę „${grp.name}”.`);
+      } catch (err) {
+        showStatus("Błąd opuszczania grupy: " + err.message);
+      }
+    });
+
     // ---- Paleta kolorów (sześciokąt) ----
     const hexPicker = document.getElementById("hexPicker");
     const colorPreview = document.getElementById("colorPreview");
@@ -562,11 +658,38 @@
       }
       const email = document.getElementById("email").value.trim();
       const password = document.getElementById("password").value;
+      const nick = nickInput.value.trim();
+      if (!nick) {
+        authMsg.textContent = "Wpisz nick, aby utworzyć konto.";
+        nickInput.focus();
+        return;
+      }
       authMsg.textContent = "Tworzenie konta...";
       try {
-        await createUserWithEmailAndPassword(auth, email, password);
+        const cred = await createUserWithEmailAndPassword(auth, email, password);
+        await updateProfile(cred.user, { displayName: nick });
+        showNick();
+        syncNicks();
+        authMsg.textContent = "";
       } catch (err) {
         authMsg.textContent = "Błąd rejestracji: " + err.message;
+      }
+    });
+
+    function showNick() {
+      nickBtn.textContent = auth.currentUser?.displayName || "Ustaw nick";
+    }
+
+    nickBtn.addEventListener("click", async () => {
+      const nick = prompt("Twój nick:", auth.currentUser.displayName || "")?.trim().slice(0, 24);
+      if (!nick) return;
+      try {
+        await updateProfile(auth.currentUser, { displayName: nick });
+        showNick();
+        syncNicks();
+        showStatus("Zapisano nick.");
+      } catch (err) {
+        showStatus("Błąd zapisu nicku: " + err.message);
       }
     });
 
@@ -622,12 +745,15 @@
           currentUser = user;
           authView.style.display = "none";
           appView.style.display = "grid";
-          userEmailEl.textContent = user.email || user.uid;
+          showNick();
           listenGroups(user.uid);
           acceptInvite(user.uid);
         } else {
           currentUser = null;
           selectedGroupId = null;
+          listenedGroupId = null;
+          groups = [];
+          nickSent.clear();
           selectedDeviceId = null;
           if (unsubGroups) { unsubGroups(); unsubGroups = null; }
           if (unsubDevices) { unsubDevices(); unsubDevices = null; }
@@ -640,65 +766,109 @@
     }
   </script>
   <style>
+    :root {
+      color-scheme: light;
+      --accent: #5b54e8;
+      --accent-dark: color-mix(in srgb, var(--accent) 82%, #000);
+      --accent-ink: var(--accent-dark);
+      --bg: color-mix(in srgb, var(--accent) 5%, #f6f6f8);
+      --tint: color-mix(in srgb, var(--accent) 13%, #fff);
+      --card: #fff; --input: #fcfcfd; --text: #22243a; --muted: #696d85;
+      --line: color-mix(in srgb, var(--accent) 10%, #e6e7ec);
+      --soft: color-mix(in srgb, var(--accent) 6%, #f1f1f4);
+    }
+    :root[data-accent="blue"] { --accent: #2f6fd0; }
+    :root[data-accent="teal"] { --accent: #0f7c80; }
+    :root[data-accent="amber"] { --accent: #a66300; }
+    :root[data-accent="pink"] { --accent: #b8457a; }
+    :root[data-mode="dark"] {
+      color-scheme: dark;
+      --accent-ink: color-mix(in srgb, var(--accent) 45%, #fff);
+      --bg: color-mix(in srgb, var(--accent) 7%, #111216);
+      --tint: color-mix(in srgb, var(--accent) 22%, #1b1c22);
+      --card: color-mix(in srgb, var(--accent) 5%, #1b1c22);
+      --input: #15161b; --text: #e8e8ee; --muted: #a0a2b2;
+      --line: color-mix(in srgb, var(--accent) 14%, #31323b);
+      --soft: color-mix(in srgb, var(--accent) 9%, #26272e);
+    }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: #f8fafc;
-      color: #0f172a;
-      padding: 16px;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: linear-gradient(180deg, var(--tint) 0, var(--bg) 320px) no-repeat var(--bg);
+      color: var(--text);
+      padding: 60px 14px 48px;
+      line-height: 1.45;
     }
-    .container { max-width: 760px; margin: 0 auto; display: grid; gap: 16px; }
+    .container { max-width: 720px; margin: 0 auto; display: grid; gap: 16px; }
     .card {
-      background: #fff;
-      border: 1px solid #e2e8f0;
-      border-radius: 14px;
-      padding: 18px;
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+      background: var(--card);
+      border-radius: 20px;
+      padding: 22px;
+      box-shadow: 0 1px 2px rgba(30, 33, 64, .06), 0 10px 30px rgba(30, 33, 64, .07);
     }
+    #appView > *, #panelTab > * { min-width: 0; }
+    #authView { width: 100%; max-width: 420px; margin: 6vh auto 0; text-align: center; }
+    #authView form { text-align: left; margin-top: 18px; }
+    #authView .grid-2 { grid-template-columns: 1fr; }
+    #authView .row-form { flex-direction: column; align-items: stretch; }
     .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
     .top-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    h1 { margin: 0; font-size: 20px; color: #4f46e5; }
-    h2 { margin: 0 0 12px; font-size: 16px; }
-    .muted { color: #64748b; font-size: 13px; }
-    .mono { color: #64748b; font-size: 12px; font-family: monospace; margin-top: 3px; }
-    .badge {
-      font-size: 12px;
-      font-weight: 700;
-      padding: 5px 10px;
-      border-radius: 999px;
-      background: #fffbeb;
-      color: #92400e;
-    }
-    .badge.ok { background: #ecfdf5; color: #065f46; }
-    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    h1 { margin: 0; font-size: 22px; letter-spacing: -.3px; color: var(--accent-ink); }
+    h2 { margin: 0 0 14px; font-size: 17px; }
+    h3 { margin: 20px 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--accent-ink); }
+    .muted { color: var(--muted); font-size: 13px; }
+    .mono { color: var(--muted); font-size: 12px; font-family: ui-monospace, monospace; margin-top: 3px; overflow-wrap: anywhere; }
+    .badge { font-size: 12px; font-weight: 600; padding: 5px 11px; border-radius: 999px; background: #fff4e0; color: #8a5300; }
+    .badge.ok { background: #e3f8ee; color: #0b6b45; }
+    .badge::before { content: "●"; margin-right: 5px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .grid-3 { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: end; }
     .row-form { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
     @media (max-width: 640px) {
       .grid-2, .grid-3 { grid-template-columns: 1fr; }
+      .card { padding: 18px; }
     }
-    label { display: block; font-size: 12px; font-weight: 700; color: #475569; margin-bottom: 4px; }
+    label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
     input {
       width: 100%;
-      padding: 10px 12px;
-      border: 1px solid #cbd5e1;
-      border-radius: 10px;
+      padding: 11px 13px;
+      border: 1.5px solid var(--line);
+      border-radius: 12px;
+      font: inherit;
       font-size: 14px;
+      color: var(--text);
+      background: var(--input);
     }
+    input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+    input[type=range] { accent-color: var(--accent); border: 0; background: none; box-shadow: none; }
     button {
       border: 0;
-      border-radius: 10px;
-      padding: 10px 14px;
+      border-radius: 12px;
+      padding: 11px 16px;
+      font: inherit;
       font-size: 13px;
-      font-weight: 700;
+      font-weight: 600;
       cursor: pointer;
+      transition: background .15s, transform .05s, filter .15s;
     }
-    .btn-primary { background: #4f46e5; color: #fff; }
-    .btn-secondary { background: #e2e8f0; color: #0f172a; }
-    .btn-danger { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; }
-    .groups-list { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
-    .group-btn { background: #f1f5f9; color: #0f172a; }
-    .group-btn.active { background: #4f46e5; color: #fff; }
+    button:hover { filter: brightness(.96); }
+    button:active { transform: translateY(1px); }
+    button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent); outline-offset: 2px; }
+    button:disabled { opacity: .55; cursor: wait; }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-dark); filter: none; }
+    .btn-secondary { background: var(--soft); color: var(--text); }
+    .btn-danger { background: transparent; color: #d0364a; }
+    .btn-danger:hover { background: color-mix(in srgb, #d0364a 14%, transparent); filter: none; }
+    .nick { background: var(--tint); color: var(--accent-ink); border-radius: 999px; padding: 6px 12px; }
+    .tabs { display: flex; gap: 4px; padding: 4px; background: var(--card); border-radius: 16px; box-shadow: 0 4px 14px rgba(30, 33, 64, .06); }
+    .tab-btn { flex: 1; background: transparent; color: var(--muted); }
+    .tab-btn.active { background: var(--accent); color: #fff; }
+    .groups-list { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .group-btn { background: var(--soft); color: var(--text); border-radius: 999px; }
+    .group-btn.active { background: var(--accent); color: #fff; }
     .device-list { display: grid; gap: 10px; }
     .device-row {
       display: flex;
@@ -706,54 +876,92 @@
       align-items: center;
       gap: 12px;
       flex-wrap: wrap;
-      border: 1px solid #e2e8f0;
-      border-radius: 12px;
-      padding: 12px 14px;
+      border: 1.5px solid var(--line);
+      border-radius: 14px;
+      padding: 13px 15px;
     }
-    .device-row.active { border-color: #4f46e5; background: #eef2ff55; }
+    .device-row.active { border-color: var(--accent); background: var(--tint); }
     .actions { display: flex; gap: 8px; }
-    .ctrl-rows { display: grid; gap: 10px; margin-top: 12px; }
+    .ctrl-rows { display: grid; margin-top: 12px; }
     .ctrl-row {
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 10px;
       flex-wrap: wrap;
-      border: 1px solid #e2e8f0;
-      border-radius: 10px;
-      padding: 10px 12px;
+      border-bottom: 1px solid var(--line);
+      padding: 10px 0;
+      font-size: 14px;
     }
-    .mode-btns { display: flex; gap: 6px; }
-    .mode-btn { background: #f1f5f9; color: #0f172a; padding: 7px 11px; }
-    .mode-btn.active { background: #4f46e5; color: #fff; }
+    .mode-btns { display: flex; gap: 3px; padding: 3px; background: var(--soft); border-radius: 12px; }
+    .mode-btn { background: transparent; color: var(--muted); padding: 6px 13px; border-radius: 9px; }
+    .mode-btn.active { background: var(--accent); color: #fff; }
     .live-state {
-      display: inline-block;
-      margin-top: 8px;
-      padding: 6px 10px;
-      border-radius: 8px;
-      background: #f1f5f9;
-      font-family: monospace;
+      display: block;
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: var(--soft);
+      font-family: ui-monospace, monospace;
       font-size: 12px;
+      overflow-wrap: anywhere;
     }
-    .status { margin-top: 8px; font-size: 13px; color: #475569; min-height: 18px; }
-    #hexPicker { display: block; width: 100%; max-width: 260px; margin: 0 auto 12px; }
-    #hexPicker polygon { cursor: pointer; stroke: #cbd5e1; stroke-width: 0.5; }
-    #hexPicker polygon.selected { stroke: #0f172a; stroke-width: 3; }
+    .status { margin-top: 10px; font-size: 13px; color: var(--muted); min-height: 18px; }
+    .steps { margin: 0; padding-left: 22px; display: grid; gap: 10px; font-size: 14px; line-height: 1.55; }
+    .steps li::marker { color: var(--accent-ink); font-weight: 700; }
+    #hexPicker { display: block; width: 100%; max-width: 260px; margin: 0 auto 14px; }
+    #hexPicker polygon { cursor: pointer; stroke: var(--card); stroke-width: 1.5; }
+    #hexPicker polygon.selected { stroke: var(--text); stroke-width: 3; }
     .color-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .color-bar label { margin: 0; }
     .color-bar input { flex: 1; min-width: 120px; width: auto; padding: 0; }
-    #colorPreview { width: 32px; height: 32px; border-radius: 8px; border: 1px solid #cbd5e1; }
-    .tabs { display: flex; gap: 8px; }
-    .tab-btn { background: #e2e8f0; color: #0f172a; }
-    .tab-btn.active { background: #4f46e5; color: #fff; }
-    h3 { margin: 16px 0 8px; font-size: 14px; color: #4f46e5; }
-    .steps { margin: 0; padding-left: 22px; display: grid; gap: 8px; font-size: 14px; line-height: 1.5; }
+    #colorPreview { width: 36px; height: 36px; border-radius: 50%; border: 3px solid var(--card); box-shadow: 0 0 0 1.5px var(--line); }
+    :root[data-mode="dark"] .badge { background: #3a2f18; color: #ffd28a; }
+    :root[data-mode="dark"] .badge.ok { background: #14362a; color: #8ee6bd; }
+    :root[data-mode="dark"] .btn-danger { color: #ff8a98; }
+    .members { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 12px; }
+    .member { background: var(--soft); border-radius: 999px; padding: 5px 11px; font-size: 13px; }
+    .theme { position: absolute; top: 12px; right: 14px; z-index: 10; }
+    .theme summary { list-style: none; cursor: pointer; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 7px 13px; font-size: 13px; font-weight: 600; }
+    .theme summary::-webkit-details-marker { display: none; }
+    .theme-menu { position: absolute; right: 0; margin-top: 6px; width: 220px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 12px 30px rgba(0, 0, 0, .18); display: grid; gap: 12px; }
+    .theme-row { display: flex; gap: 8px; justify-content: space-between; }
+    .theme-row [data-set-mode] { flex: 1; background: var(--soft); color: var(--text); }
+    .swatch { width: 32px; height: 32px; padding: 0; border-radius: 50%; }
+    .theme-row button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--text); }
+    .group-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+    [hidden] { display: none !important; }
   </style>
+  <script>
+    // motyw ustawiany przed narysowaniem strony
+    (() => {
+      const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+      const root = document.documentElement;
+      root.dataset.mode = get("sr_mode") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      root.dataset.accent = get("sr_accent") || "violet";
+    })();
+  </script>
 </head>
 <body>
+  <details class="theme">
+    <summary>🎨 Motyw</summary>
+    <div class="theme-menu">
+      <div class="theme-row">
+        <button type="button" data-set-mode="light">☀️ Jasny</button>
+        <button type="button" data-set-mode="dark">🌙 Ciemny</button>
+      </div>
+      <div class="theme-row">
+          <button type="button" class="swatch" data-set-accent="violet" title="Fioletowy" aria-label="Fioletowy" style="background:#5b54e8"></button>
+          <button type="button" class="swatch" data-set-accent="blue" title="Niebieski" aria-label="Niebieski" style="background:#2f6fd0"></button>
+          <button type="button" class="swatch" data-set-accent="teal" title="Morski" aria-label="Morski" style="background:#0f7c80"></button>
+          <button type="button" class="swatch" data-set-accent="amber" title="Bursztynowy" aria-label="Bursztynowy" style="background:#a66300"></button>
+          <button type="button" class="swatch" data-set-accent="pink" title="Różowy" aria-label="Różowy" style="background:#b8457a"></button>
+      </div>
+    </div>
+  </details>
   <div class="container">
     <div id="authView" class="card">
-      <h1>SmartRocket</h1>
+      <h1>🚀 SmartRocket</h1>
       <p class="muted">Zaloguj się na swoje konto.</p>
       <form id="authForm">
         <div class="grid-2">
@@ -766,7 +974,11 @@
             <input id="password" type="password" required />
           </div>
         </div>
-        <div class="row-form" style="margin-top:12px;">
+        <div style="margin-top:12px;">
+          <label for="nickInput">Nick (tylko przy zakładaniu konta)</label>
+          <input id="nickInput" type="text" maxlength="24" autocomplete="nickname" placeholder="np. Rakietowiec" />
+        </div>
+        <div class="row-form" style="margin-top:16px;">
           <button class="btn-primary" type="submit">Zaloguj się</button>
           <button id="registerBtn" class="btn-secondary" type="button">Utwórz konto</button>
         </div>
@@ -777,9 +989,9 @@
     <div id="appView" style="display:none; gap:16px;">
       <div class="card">
         <div class="top">
-          <h1>SmartRocket</h1>
+          <h1>🚀 SmartRocket</h1>
           <div class="top-right">
-            <span id="userEmail" class="muted"></span>
+            <button id="nickBtn" class="nick" type="button" title="Zmień nick"></button>
             <span id="mqttBadge" class="badge">MQTT: łączenie...</span>
             <button id="logoutBtn" class="btn-secondary" type="button">Wyloguj</button>
           </div>
@@ -843,7 +1055,14 @@
 
         <div id="insideGroupPanel" style="display:none;">
           <h2 id="activeGroupHeading">Grupa</h2>
-          <button id="inviteBtn" type="button" class="btn-secondary" style="margin-bottom:12px;">Utwórz link zaproszenia</button>
+          <div class="muted">Członkowie</div>
+          <div id="memberList" class="members"></div>
+          <div class="group-actions">
+            <button id="inviteBtn" type="button" class="btn-secondary">Utwórz link zaproszenia</button>
+            <button id="renameGroupBtn" type="button" class="btn-secondary">Zmień nazwę</button>
+            <button id="deleteGroupBtn" type="button" class="btn-danger">Usuń grupę</button>
+            <button id="leaveGroupBtn" type="button" class="btn-danger">Opuść grupę</button>
+          </div>
           <form id="addDeviceForm" class="grid-3" style="margin-bottom:14px;">
             <div>
               <label for="pairCodeInput">Kod połączenia</label>
@@ -881,5 +1100,24 @@
       </div>
     </div>
   </div>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const buttons = document.querySelectorAll("[data-set-mode], [data-set-accent]");
+      const mark = () => buttons.forEach((b) => b.setAttribute("aria-pressed",
+        b.dataset.setMode === root.dataset.mode || b.dataset.setAccent === root.dataset.accent));
+      buttons.forEach((b) => b.addEventListener("click", () => {
+        const key = b.dataset.setMode ? "mode" : "accent";
+        root.dataset[key] = b.dataset.setMode || b.dataset.setAccent;
+        try { localStorage.setItem("sr_" + key, root.dataset[key]); } catch {}
+        mark();
+      }));
+      document.addEventListener("click", (e) => {
+        const menu = document.querySelector(".theme");
+        if (!menu.contains(e.target)) menu.open = false;
+      });
+      mark();
+    })();
+  </script>
 </body>
 </html>
