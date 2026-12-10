@@ -426,6 +426,33 @@
       }
     });
 
+    // Nazwy (pierwsza kolumna) muszą być takie same jak w kodzie ESP32
+    const OUTPUTS = [
+      ["rgb10", "Dioda RGB (GPIO10)"],
+      ["rgb8", "Dioda RGB (GPIO8)"],
+      ["p0", "GPIO0"],
+      ["p1", "GPIO1"],
+      ["p3", "GPIO3"],
+      ["p4", "GPIO4"],
+      ["p5", "GPIO5"],
+      ["p6", "GPIO6"],
+      ["p7", "GPIO7"],
+      ["p8", "GPIO8 (zwykła dioda)"],
+      ["p10", "GPIO10 (stan 0/1)"]
+    ];
+    // wyjścia korzystające z tego samego pinu
+    const SHARED = { rgb10: "p10", p10: "rgb10", rgb8: "p8", p8: "rgb8" };
+
+    document.getElementById("ctrlRows").innerHTML = OUTPUTS.map(([id, label]) => `
+      <div class="ctrl-row">
+        <strong>${label}</strong>
+        <div class="mode-btns" data-target="${id}">
+          <button type="button" class="mode-btn" data-mode="off">off</button>
+          <button type="button" class="mode-btn" data-mode="on">on</button>
+          <button type="button" class="mode-btn" data-mode="blink">0,5 Hz</button>
+        </div>
+      </div>`).join("");
+
     document.querySelectorAll(".mode-btns").forEach((group) => {
       const target = group.getAttribute("data-target");
       group.querySelectorAll(".mode-btn").forEach((btn) => {
@@ -443,6 +470,10 @@
           });
           group.querySelectorAll(".mode-btn").forEach((b) => b.classList.remove("active"));
           btn.classList.add("active");
+          if (SHARED[target]) {
+            document.querySelectorAll(`.mode-btns[data-target="${SHARED[target]}"] .mode-btn`)
+              .forEach((b) => b.classList.remove("active"));
+          }
           showStatus(`Wysłano ${target}:${mode} do ${active.name}.`);
         });
       });
@@ -725,25 +756,7 @@
         <div id="controlTopic" class="mono"></div>
         <div id="liveState" class="live-state">Stan: brak danych</div>
 
-        <div class="ctrl-rows">
-          <div class="ctrl-row">
-            <strong>LED (GPIO10)</strong>
-            <div class="mode-btns" data-target="led">
-              <button type="button" class="mode-btn" data-mode="off">off</button>
-              <button type="button" class="mode-btn" data-mode="on">on</button>
-              <button type="button" class="mode-btn" data-mode="blink">0,5 Hz</button>
-            </div>
-          </div>
-
-          <div class="ctrl-row">
-            <strong>GPIO4</strong>
-            <div class="mode-btns" data-target="gpio">
-              <button type="button" class="mode-btn" data-mode="off">off</button>
-              <button type="button" class="mode-btn" data-mode="on">on</button>
-              <button type="button" class="mode-btn" data-mode="blink">0,5 Hz</button>
-            </div>
-          </div>
-        </div>
+        <div id="ctrlRows" class="ctrl-rows"></div>
       </div>
     </div>
   </div>
