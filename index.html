@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="pl">
 <head>
@@ -25,8 +26,8 @@
       where
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
-    // Wklej tutaj swój dotychczasowy firebaseConfig z projektu Firebase (nic nie zmieniaj w bazie).
-    const firebaseConfig = {
+    // Wklej tutaj swój firebaseConfig z projektu Firebase.
+     const firebaseConfig = {
   apiKey: "AIzaSyAOeWE2BaYoNGsnMy7o9NyOkhEMdPf50nU",
   authDomain: "smartrocket-43cff.firebaseapp.com",
   projectId: "smartrocket-43cff",
@@ -35,12 +36,11 @@
   appId: "1:612449689091:web:4fc5fc38d9db0c7f23f836"
 };
 
-
     const MQTT_WSS_URL = "wss://broker.hivemq.com:8884/mqtt";
-
     const hasFirebase = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
-    let db = null;
+
     let auth = null;
+    let db = null;
 
     if (hasFirebase) {
       const app = initializeApp(firebaseConfig);
@@ -94,7 +94,6 @@
       return val.trim().toUpperCase();
     }
 
-    // MQTT WebSockets
     const mqttClient = mqtt.connect(MQTT_WSS_URL, {
       clientId: "sr_" + Math.random().toString(16).slice(2, 10),
       clean: true,
@@ -186,46 +185,32 @@
       });
     }
 
-    // Obsługa grup w Firestore (z dopasowaniem do istniejących pól właściciela)
     function listenGroups(uid) {
       if (unsubGroups) {
         unsubGroups();
         unsubGroups = null;
       }
 
-      const q1 = query(collection(db, "groups"), where("ownerId", "==", uid));
-      const q2 = query(collection(db, "groups"), where("userId", "==", uid));
-
-      let mapA = new Map();
-      let mapB = new Map();
-
-      function mergeAndRender() {
-        const merged = new Map([...mapA, ...mapB]);
-        groups = Array.from(merged.values());
-        if (selectedGroupId && !groups.some((g) => g.id === selectedGroupId)) {
-          selectedGroupId = null;
-        }
-        renderGroups();
-        renderGroupWorkspace();
-      }
-
-      const u1 = onSnapshot(q1, (snap) => {
-        mapA = new Map(snap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
-        mergeAndRender();
-      }, (err) => showStatus("Błąd odczytu grup: " + err.message));
-
-      const u2 = onSnapshot(q2, (snap) => {
-        mapB = new Map(snap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
-        mergeAndRender();
-      }, () => {});
-
-      unsubGroups = () => {
-        u1();
-        u2();
-      };
+      const qMembers = query(collection(db, "groups"), where("memberUids", "array-contains", uid));
+      unsubGroups = onSnapshot(
+        qMembers,
+        (snap) => {
+          groups = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+          if (selectedGroupId && !groups.some((g) => g.id === selectedGroupId)) {
+            selectedGroupId = null;
+          }
+          renderGroups();
+          renderGroupWorkspace();
+          if (selectedGroupId) {
+            listenGroupDevices(selectedGroupId);
+          } else {
+            listenGroupDevices(null);
+          }
+        },
+        (err) => showStatus("Błąd odczytu grup: " + err.message)
+      );
     }
 
-    // Obsługa urządzeń wyłącznie wewnątrz wybranej grupy
     function listenGroupDevices(groupId) {
       if (unsubDevices) {
         unsubDevices();
@@ -236,26 +221,29 @@
       renderDevices();
       updateStateSubscription();
 
-      if (!groupId) return;
+      if (!groupId || !db) return;
 
-      const qDev = query(collection(db, "devices"), where("groupId", "==", groupId));
-      unsubDevices = onSnapshot(qDev, (snap) => {
-        devices = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            docId: d.id,
-            deviceId: data.deviceId || data.id || "",
-            code: data.code || "",
-            name: data.name || data.deviceId || d.id,
-            groupId: data.groupId
-          };
-        });
-        if (!devices.some((d) => d.deviceId === selectedDeviceId)) {
-          selectedDeviceId = devices[0]?.deviceId || null;
-        }
-        renderDevices();
-        updateStateSubscription();
-      }, (err) => showStatus("Błąd odczytu urządzeń: " + err.message));
+      const devColRef = collection(db, "groups", groupId, "devices");
+      unsubDevices = onSnapshot(
+        devColRef,
+        (snap) => {
+          devices = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              docId: d.id,
+              deviceId: data.deviceId || d.id,
+              code: data.code || "",
+              name: data.name || data.deviceId || d.id
+            };
+          });
+          if (!devices.some((d) => d.deviceId === selectedDeviceId)) {
+            selectedDeviceId = devices[0]?.deviceId || null;
+          }
+          renderDevices();
+          updateStateSubscription();
+        },
+        (err) => showStatus("Błąd odczytu urządzeń: " + err.message)
+      );
     }
 
     function renderGroups() {
@@ -363,9 +351,9 @@
     }
 
     async function handleDeleteDevice(dev) {
-      if (!selectedGroupId || !dev.docId) return;
+      if (!selectedGroupId || !dev.docId || !db) return;
       try {
-        await deleteDoc(doc(db, "devices", dev.docId));
+        await deleteDoc(doc(db, "groups", selectedGroupId, "devices", dev.docId));
         if (selectedDeviceId === dev.deviceId) {
           selectedDeviceId = null;
         }
@@ -377,16 +365,19 @@
 
     groupForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (!currentUser || !db) return;
+      if (!currentUser || !db) {
+        showStatus("Brak konfiguracji Firebase — uzupełnij firebaseConfig.");
+        return;
+      }
       const name = newGroupName.value.trim();
       if (!name) return;
 
       const id = "grp_" + Date.now();
       try {
         await setDoc(doc(db, "groups", id), {
-          id,
-          ownerId: currentUser.uid,
-          name
+          name,
+          ownerUid: currentUser.uid,
+          memberUids: [currentUser.uid]
         });
         newGroupName.value = "";
         enterGroup(id);
@@ -399,7 +390,7 @@
     addDeviceForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!currentUser || !db) {
-        showStatus("Brak konfiguracji Firebase — wklej swój firebaseConfig.");
+        showStatus("Brak konfiguracji Firebase — uzupełnij firebaseConfig.");
         return;
       }
       if (!selectedGroupId) {
@@ -416,13 +407,10 @@
 
       try {
         const deviceId = await resolveDeviceIdFromCode(code);
-        const docId = `${selectedGroupId}_${deviceId}`;
-        await setDoc(doc(db, "devices", docId), {
+        await setDoc(doc(db, "groups", selectedGroupId, "devices", deviceId), {
           deviceId,
           code,
-          name,
-          groupId: selectedGroupId,
-          ownerId: currentUser.uid
+          name
         });
         selectedDeviceId = deviceId;
         pairCodeInput.value = "";
