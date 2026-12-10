@@ -3,6 +3,721 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartRocket</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import {
+      getAuth,
+      onAuthStateChanged,
+      signInWithEmailAndPassword,
+      createUserWithEmailAndPassword,
+      signOut
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import {
+      getFirestore,
+      collection,
+      doc,
+      setDoc,
+      deleteDoc,
+      onSnapshot,
+      query,
+      where
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    // Wklej tutaj swój dotychczasowy firebaseConfig z projektu Firebase (nic nie zmieniaj w bazie).
+    const firebaseConfig = {
+  apiKey: "AIzaSyAOeWE2BaYoNGsnMy7o9NyOkhEMdPf50nU",
+  authDomain: "smartrocket-43cff.firebaseapp.com",
+  projectId: "smartrocket-43cff",
+  storageBucket: "smartrocket-43cff.firebasestorage.app",
+  messagingSenderId: "612449689091",
+  appId: "1:612449689091:web:4fc5fc38d9db0c7f23f836"
+};
+
+    const MQTT_WSS_URL = "wss://broker.hivemq.com:8884/mqtt";
+
+    const hasFirebase = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
+    let db = null;
+    let auth = null;
+
+    if (hasFirebase) {
+      const app = initializeApp(firebaseConfig);
+      auth = getAuth(app);
+      db = getFirestore(app);
+    }
+
+    let currentUser = null;
+    let groups = [];
+    let selectedGroupId = null;
+    let devices = [];
+    let selectedDeviceId = null;
+    let unsubGroups = null;
+    let unsubDevices = null;
+    let currentStateTopic = null;
+
+    const authView = document.getElementById("authView");
+    const appView = document.getElementById("appView");
+    const authForm = document.getElementById("authForm");
+    const registerBtn = document.getElementById("registerBtn");
+    const logoutBtn = document.getElementById("logoutBtn");
+    const authMsg = document.getElementById("authMsg");
+    const userEmailEl = document.getElementById("userEmail");
+    const mqttBadge = document.getElementById("mqttBadge");
+    const statusMsg = document.getElementById("statusMsg");
+
+    const groupsContainer = document.getElementById("groupsContainer");
+    const groupForm = document.getElementById("groupForm");
+    const newGroupName = document.getElementById("newGroupName");
+
+    const insideGroupPanel = document.getElementById("insideGroupPanel");
+    const noGroupHint = document.getElementById("noGroupHint");
+    const activeGroupHeading = document.getElementById("activeGroupHeading");
+    const addDeviceForm = document.getElementById("addDeviceForm");
+    const pairCodeInput = document.getElementById("pairCodeInput");
+    const deviceNameInput = document.getElementById("deviceNameInput");
+    const addDeviceBtn = document.getElementById("addDeviceBtn");
+    const deviceCountEl = document.getElementById("deviceCount");
+    const deviceListEl = document.getElementById("deviceList");
+
+    const controlPanel = document.getElementById("controlPanel");
+    const controlHeading = document.getElementById("controlHeading");
+    const controlTopicEl = document.getElementById("controlTopic");
+    const liveStateEl = document.getElementById("liveState");
+
+    function showStatus(text) {
+      statusMsg.textContent = text;
+    }
+
+    function normalizeCode(val) {
+      return val.trim().toUpperCase();
+    }
+
+    // MQTT WebSockets
+    const mqttClient = mqtt.connect(MQTT_WSS_URL, {
+      clientId: "sr_" + Math.random().toString(16).slice(2, 10),
+      clean: true,
+      reconnectPeriod: 3000
+    });
+
+    mqttClient.on("connect", () => {
+      mqttBadge.textContent = "MQTT: połączono";
+      mqttBadge.className = "badge ok";
+      updateStateSubscription();
+    });
+
+    mqttClient.on("reconnect", () => {
+      mqttBadge.textContent = "MQTT: łączenie...";
+      mqttBadge.className = "badge";
+    });
+
+    mqttClient.on("offline", () => {
+      mqttBadge.textContent = "MQTT: rozłączono";
+      mqttBadge.className = "badge";
+    });
+
+    mqttClient.on("error", () => {
+      mqttBadge.textContent = "MQTT: błąd";
+      mqttBadge.className = "badge";
+    });
+
+    mqttClient.on("message", (topic, payload) => {
+      const active = devices.find((d) => d.deviceId === selectedDeviceId);
+      if (!active) return;
+      if (topic === `smartrocket/${active.deviceId}/state`) {
+        liveStateEl.textContent = "Stan: " + payload.toString();
+      }
+    });
+
+    function updateStateSubscription() {
+      if (!mqttClient.connected) return;
+      if (currentStateTopic) {
+        mqttClient.unsubscribe(currentStateTopic);
+        currentStateTopic = null;
+      }
+      const active = devices.find((d) => d.deviceId === selectedDeviceId);
+      if (!active || !active.deviceId) return;
+      const topic = `smartrocket/${active.deviceId}/state`;
+      mqttClient.subscribe(topic, { qos: 0 });
+      currentStateTopic = topic;
+    }
+
+    function resolveDeviceIdFromCode(code, timeoutMs = 8000) {
+      return new Promise((resolve, reject) => {
+        if (!mqttClient.connected) {
+          reject(new Error("Brak połączenia z brokerem MQTT."));
+          return;
+        }
+        const pairTopic = `smartrocket/pair/${code}`;
+        let done = false;
+
+        const timer = setTimeout(() => {
+          if (done) return;
+          done = true;
+          mqttClient.off("message", handler);
+          mqttClient.unsubscribe(pairTopic);
+          reject(new Error(`Nie odnaleziono powiązania dla kodu ${code}. Sprawdź, czy ESP32 połączyło się z siecią.`));
+        }, timeoutMs);
+
+        function handler(topic, msg) {
+          if (topic !== pairTopic || done) return;
+          try {
+            const parsed = JSON.parse(msg.toString());
+            if (parsed && typeof parsed.deviceId === "string" && parsed.deviceId.startsWith("esp32_")) {
+              done = true;
+              clearTimeout(timer);
+              mqttClient.off("message", handler);
+              mqttClient.unsubscribe(pairTopic);
+              resolve(parsed.deviceId.trim());
+            }
+          } catch (_) {}
+        }
+
+        mqttClient.on("message", handler);
+        mqttClient.subscribe(pairTopic, { qos: 0 }, (err) => {
+          if (err && !done) {
+            done = true;
+            clearTimeout(timer);
+            mqttClient.off("message", handler);
+            reject(new Error("Błąd subskrypcji tematu parowania."));
+          }
+        });
+      });
+    }
+
+    // Obsługa grup w Firestore (z dopasowaniem do istniejących pól właściciela)
+    function listenGroups(uid) {
+      if (unsubGroups) {
+        unsubGroups();
+        unsubGroups = null;
+      }
+
+      const q1 = query(collection(db, "groups"), where("ownerId", "==", uid));
+      const q2 = query(collection(db, "groups"), where("userId", "==", uid));
+
+      let mapA = new Map();
+      let mapB = new Map();
+
+      function mergeAndRender() {
+        const merged = new Map([...mapA, ...mapB]);
+        groups = Array.from(merged.values());
+        if (selectedGroupId && !groups.some((g) => g.id === selectedGroupId)) {
+          selectedGroupId = null;
+        }
+        renderGroups();
+        renderGroupWorkspace();
+      }
+
+      const u1 = onSnapshot(q1, (snap) => {
+        mapA = new Map(snap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
+        mergeAndRender();
+      }, (err) => showStatus("Błąd odczytu grup: " + err.message));
+
+      const u2 = onSnapshot(q2, (snap) => {
+        mapB = new Map(snap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
+        mergeAndRender();
+      }, () => {});
+
+      unsubGroups = () => {
+        u1();
+        u2();
+      };
+    }
+
+    // Obsługa urządzeń wyłącznie wewnątrz wybranej grupy
+    function listenGroupDevices(groupId) {
+      if (unsubDevices) {
+        unsubDevices();
+        unsubDevices = null;
+      }
+      devices = [];
+      selectedDeviceId = null;
+      renderDevices();
+      updateStateSubscription();
+
+      if (!groupId) return;
+
+      const qDev = query(collection(db, "devices"), where("groupId", "==", groupId));
+      unsubDevices = onSnapshot(qDev, (snap) => {
+        devices = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            docId: d.id,
+            deviceId: data.deviceId || data.id || "",
+            code: data.code || "",
+            name: data.name || data.deviceId || d.id,
+            groupId: data.groupId
+          };
+        });
+        if (!devices.some((d) => d.deviceId === selectedDeviceId)) {
+          selectedDeviceId = devices[0]?.deviceId || null;
+        }
+        renderDevices();
+        updateStateSubscription();
+      }, (err) => showStatus("Błąd odczytu urządzeń: " + err.message));
+    }
+
+    function renderGroups() {
+      groupsContainer.innerHTML = "";
+      if (groups.length === 0) {
+        groupsContainer.innerHTML = `<div class="muted">Brak grup. Utwórz grupę, aby wejść do jej panelu.</div>`;
+        return;
+      }
+
+      groups.forEach((grp) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "group-btn" + (grp.id === selectedGroupId ? " active" : "");
+        btn.textContent = grp.name || grp.id;
+        btn.addEventListener("click", () => enterGroup(grp.id));
+        groupsContainer.appendChild(btn);
+      });
+    }
+
+    function enterGroup(groupId) {
+      selectedGroupId = groupId;
+      renderGroups();
+      renderGroupWorkspace();
+      listenGroupDevices(groupId);
+    }
+
+    function renderGroupWorkspace() {
+      const grp = groups.find((g) => g.id === selectedGroupId);
+      if (!grp) {
+        insideGroupPanel.style.display = "none";
+        noGroupHint.style.display = "block";
+        controlPanel.style.display = "none";
+        return;
+      }
+
+      noGroupHint.style.display = "none";
+      insideGroupPanel.style.display = "block";
+      activeGroupHeading.textContent = `Grupa: ${grp.name || grp.id}`;
+    }
+
+    function renderDevices() {
+      deviceCountEl.textContent = String(devices.length);
+      deviceListEl.innerHTML = "";
+
+      if (!selectedGroupId) {
+        controlPanel.style.display = "none";
+        return;
+      }
+
+      if (devices.length === 0) {
+        deviceListEl.innerHTML = `<div class="muted">W tej grupie nie ma jeszcze żadnych urządzeń.</div>`;
+        controlPanel.style.display = "none";
+        return;
+      }
+
+      devices.forEach((dev) => {
+        const row = document.createElement("div");
+        row.className = "device-row" + (dev.deviceId === selectedDeviceId ? " active" : "");
+
+        const meta = document.createElement("div");
+        const title = document.createElement("strong");
+        title.textContent = dev.name;
+        const sub = document.createElement("div");
+        sub.className = "mono";
+        sub.textContent = `Kod: ${dev.code || "-"} | ID: ${dev.deviceId}`;
+        meta.appendChild(title);
+        meta.appendChild(sub);
+
+        const actions = document.createElement("div");
+        actions.className = "actions";
+
+        const selectBtn = document.createElement("button");
+        selectBtn.type = "button";
+        selectBtn.className = "btn-secondary";
+        selectBtn.textContent = dev.deviceId === selectedDeviceId ? "Wybrane" : "Steruj";
+        selectBtn.addEventListener("click", () => {
+          selectedDeviceId = dev.deviceId;
+          renderDevices();
+          updateStateSubscription();
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn-danger";
+        delBtn.textContent = "Usuń";
+        delBtn.addEventListener("click", () => handleDeleteDevice(dev));
+
+        actions.appendChild(selectBtn);
+        actions.appendChild(delBtn);
+
+        row.appendChild(meta);
+        row.appendChild(actions);
+        deviceListEl.appendChild(row);
+      });
+
+      const active = devices.find((d) => d.deviceId === selectedDeviceId);
+      if (active && active.deviceId) {
+        controlPanel.style.display = "block";
+        controlHeading.textContent = `Sterowanie: ${active.name}`;
+        controlTopicEl.textContent = `Temat: smartrocket/${active.deviceId}/cmd`;
+        liveStateEl.textContent = "Stan: oczekiwanie na publikację z ESP32...";
+      } else {
+        controlPanel.style.display = "none";
+      }
+    }
+
+    async function handleDeleteDevice(dev) {
+      if (!selectedGroupId || !dev.docId) return;
+      try {
+        await deleteDoc(doc(db, "devices", dev.docId));
+        if (selectedDeviceId === dev.deviceId) {
+          selectedDeviceId = null;
+        }
+        showStatus(`Usunięto urządzenie „${dev.name}” z grupy.`);
+      } catch (err) {
+        showStatus("Błąd usuwania urządzenia: " + err.message);
+      }
+    }
+
+    groupForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!currentUser || !db) return;
+      const name = newGroupName.value.trim();
+      if (!name) return;
+
+      const id = "grp_" + Date.now();
+      try {
+        await setDoc(doc(db, "groups", id), {
+          id,
+          ownerId: currentUser.uid,
+          name
+        });
+        newGroupName.value = "";
+        enterGroup(id);
+        showStatus(`Utworzono grupę „${name}”.`);
+      } catch (err) {
+        showStatus("Błąd tworzenia grupy: " + err.message);
+      }
+    });
+
+    addDeviceForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!currentUser || !db) {
+        showStatus("Brak konfiguracji Firebase — wklej swój firebaseConfig.");
+        return;
+      }
+      if (!selectedGroupId) {
+        showStatus("Najpierw wejdź w konkretną grupę.");
+        return;
+      }
+
+      const code = normalizeCode(pairCodeInput.value);
+      const name = deviceNameInput.value.trim();
+      if (!code || !name) return;
+
+      addDeviceBtn.disabled = true;
+      showStatus(`Szukam urządzenia dla kodu ${code}...`);
+
+      try {
+        const deviceId = await resolveDeviceIdFromCode(code);
+        const docId = `${selectedGroupId}_${deviceId}`;
+        await setDoc(doc(db, "devices", docId), {
+          deviceId,
+          code,
+          name,
+          groupId: selectedGroupId,
+          ownerId: currentUser.uid
+        });
+        selectedDeviceId = deviceId;
+        pairCodeInput.value = "";
+        deviceNameInput.value = "";
+        showStatus(`Dodano „${name}” (${deviceId}) do grupy.`);
+      } catch (err) {
+        showStatus(err.message);
+      } finally {
+        addDeviceBtn.disabled = false;
+      }
+    });
+
+    document.querySelectorAll(".mode-btns").forEach((group) => {
+      const target = group.getAttribute("data-target");
+      group.querySelectorAll(".mode-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const active = devices.find((d) => d.deviceId === selectedDeviceId);
+          if (!active || !active.deviceId) return;
+          if (!mqttClient.connected) {
+            showStatus("Brak połączenia z brokerem MQTT.");
+            return;
+          }
+          const mode = btn.getAttribute("data-mode");
+          mqttClient.publish(`smartrocket/${active.deviceId}/cmd`, `${target}:${mode}`, {
+            qos: 0,
+            retain: false
+          });
+          group.querySelectorAll(".mode-btn").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          showStatus(`Wysłano ${target}:${mode} do ${active.name}.`);
+        });
+      });
+    });
+
+    authForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!hasFirebase) {
+        authMsg.textContent = "Uzupełnij firebaseConfig w kodzie strony.";
+        return;
+      }
+      const email = document.getElementById("email").value.trim();
+      const password = document.getElementById("password").value;
+      authMsg.textContent = "Logowanie...";
+      try {
+        await signInWithEmailAndPassword(auth, email, password);
+      } catch (err) {
+        authMsg.textContent = "Błąd logowania: " + err.message;
+      }
+    });
+
+    registerBtn.addEventListener("click", async () => {
+      if (!hasFirebase) {
+        authMsg.textContent = "Uzupełnij firebaseConfig w kodzie strony.";
+        return;
+      }
+      const email = document.getElementById("email").value.trim();
+      const password = document.getElementById("password").value;
+      authMsg.textContent = "Tworzenie konta...";
+      try {
+        await createUserWithEmailAndPassword(auth, email, password);
+      } catch (err) {
+        authMsg.textContent = "Błąd rejestracji: " + err.message;
+      }
+    });
+
+    logoutBtn.addEventListener("click", async () => {
+      if (hasFirebase) {
+        await signOut(auth);
+      }
+    });
+
+    if (hasFirebase) {
+      onAuthStateChanged(auth, (user) => {
+        if (user) {
+          currentUser = user;
+          authView.style.display = "none";
+          appView.style.display = "grid";
+          userEmailEl.textContent = user.email || user.uid;
+          listenGroups(user.uid);
+        } else {
+          currentUser = null;
+          selectedGroupId = null;
+          selectedDeviceId = null;
+          if (unsubGroups) { unsubGroups(); unsubGroups = null; }
+          if (unsubDevices) { unsubDevices(); unsubDevices = null; }
+          appView.style.display = "none";
+          authView.style.display = "block";
+        }
+      });
+    } else {
+      authMsg.textContent = "Wklej swój firebaseConfig, aby połączyć się z bazą Firestore.";
+    }
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 16px;
+    }
+    .container { max-width: 760px; margin: 0 auto; display: grid; gap: 16px; }
+    .card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+    .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .top-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: 20px; color: #4f46e5; }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    .muted { color: #64748b; font-size: 13px; }
+    .mono { color: #64748b; font-size: 12px; font-family: monospace; margin-top: 3px; }
+    .badge {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: #fffbeb;
+      color: #92400e;
+    }
+    .badge.ok { background: #ecfdf5; color: #065f46; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .grid-3 { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: end; }
+    .row-form { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+    @media (max-width: 640px) {
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    }
+    label { display: block; font-size: 12px; font-weight: 700; color: #475569; margin-bottom: 4px; }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      font-size: 14px;
+    }
+    button {
+      border: 0;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-primary { background: #4f46e5; color: #fff; }
+    .btn-secondary { background: #e2e8f0; color: #0f172a; }
+    .btn-danger { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; }
+    .groups-list { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+    .group-btn { background: #f1f5f9; color: #0f172a; }
+    .group-btn.active { background: #4f46e5; color: #fff; }
+    .device-list { display: grid; gap: 10px; }
+    .device-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .device-row.active { border-color: #4f46e5; background: #eef2ff55; }
+    .actions { display: flex; gap: 8px; }
+    .ctrl-rows { display: grid; gap: 10px; margin-top: 12px; }
+    .ctrl-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .mode-btns { display: flex; gap: 6px; }
+    .mode-btn { background: #f1f5f9; color: #0f172a; padding: 7px 11px; }
+    .mode-btn.active { background: #4f46e5; color: #fff; }
+    .live-state {
+      display: inline-block;
+      margin-top: 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: #f1f5f9;
+      font-family: monospace;
+      font-size: 12px;
+    }
+    .status { margin-top: 8px; font-size: 13px; color: #475569; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div id="authView" class="card">
+      <h1>SmartRocket</h1>
+      <p class="muted">Zaloguj się na swoje konto.</p>
+      <form id="authForm">
+        <div class="grid-2">
+          <div>
+            <label for="email">E-mail</label>
+            <input id="email" type="email" required />
+          </div>
+          <div>
+            <label for="password">Hasło</label>
+            <input id="password" type="password" required />
+          </div>
+        </div>
+        <div class="row-form" style="margin-top:12px;">
+          <button class="btn-primary" type="submit">Zaloguj się</button>
+          <button id="registerBtn" class="btn-secondary" type="button">Utwórz konto</button>
+        </div>
+      </form>
+      <div id="authMsg" class="status"></div>
+    </div>
+
+    <div id="appView" style="display:none; gap:16px;">
+      <div class="card">
+        <div class="top">
+          <h1>SmartRocket</h1>
+          <div class="top-right">
+            <span id="userEmail" class="muted"></span>
+            <span id="mqttBadge" class="badge">MQTT: łączenie...</span>
+            <button id="logoutBtn" class="btn-secondary" type="button">Wyloguj</button>
+          </div>
+        </div>
+        <div id="statusMsg" class="status">Gotowe.</div>
+      </div>
+
+      <div class="card">
+        <h2>Grupy</h2>
+        <div id="groupsContainer" class="groups-list"></div>
+        <form id="groupForm" class="row-form">
+          <div style="flex:1; min-width:200px;">
+            <label for="newGroupName">Nowa grupa</label>
+            <input id="newGroupName" type="text" placeholder="np. Salon" required />
+          </div>
+          <button class="btn-primary" type="submit">Dodaj grupę</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <div id="noGroupHint" class="muted">Wejdź w wybraną grupę powyżej, aby zobaczyć i dodać urządzenia w jej ramach.</div>
+
+        <div id="insideGroupPanel" style="display:none;">
+          <h2 id="activeGroupHeading">Grupa</h2>
+          <form id="addDeviceForm" class="grid-3" style="margin-bottom:14px;">
+            <div>
+              <label for="pairCodeInput">Kod połączenia</label>
+              <input id="pairCodeInput" type="text" placeholder="np. SR-7K2M9P" autocomplete="off" required />
+            </div>
+            <div>
+              <label for="deviceNameInput">Nazwa urządzenia</label>
+              <input id="deviceNameInput" type="text" placeholder="np. Moduł 1" required />
+            </div>
+            <button id="addDeviceBtn" class="btn-primary" type="submit">Dodaj urządzenie</button>
+          </form>
+
+          <h2 style="margin-top:6px;">Urządzenia (<span id="deviceCount">0</span>)</h2>
+          <div id="deviceList" class="device-list"></div>
+        </div>
+      </div>
+
+      <div id="controlPanel" class="card" style="display:none;">
+        <h2 id="controlHeading">Sterowanie</h2>
+        <div id="controlTopic" class="mono"></div>
+        <div id="liveState" class="live-state">Stan: brak danych</div>
+
+        <div class="ctrl-rows">
+          <div class="ctrl-row">
+            <strong>LED (GPIO10)</strong>
+            <div class="mode-btns" data-target="led">
+              <button type="button" class="mode-btn" data-mode="off">off</button>
+              <button type="button" class="mode-btn" data-mode="on">on</button>
+              <button type="button" class="mode-btn" data-mode="blink">0,5 Hz</button>
+            </div>
+          </div>
+
+          <div class="ctrl-row">
+            <strong>GPIO4</strong>
+            <div class="mode-btns" data-target="gpio">
+              <button type="button" class="mode-btn" data-mode="off">off</button>
+              <button type="button" class="mode-btn" data-mode="on">on</button>
+              <button type="button" class="mode-btn" data-mode="blink">0,5 Hz</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html><!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SmartRocket — Panel Smart Home</title>
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
   <script type="module">
