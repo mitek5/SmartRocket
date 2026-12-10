@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="pl">
 <head>
@@ -23,7 +22,10 @@
       deleteDoc,
       onSnapshot,
       query,
-      where
+      where,
+      arrayUnion,
+      writeBatch,
+      Timestamp
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
     // Wklej tutaj swój firebaseConfig z projektu Firebase.
@@ -88,6 +90,7 @@
 
     function showStatus(text) {
       statusMsg.textContent = text;
+      document.getElementById("addMsg").textContent = text;
     }
 
     function normalizeCode(val) {
@@ -482,6 +485,46 @@
       }
     });
 
+    document.getElementById("inviteBtn").addEventListener("click", async () => {
+      const grp = groups.find((g) => g.id === selectedGroupId);
+      if (!grp) return;
+      if (grp.ownerUid !== currentUser.uid) {
+        showStatus("Tylko właściciel grupy może zapraszać.");
+        return;
+      }
+      const token = crypto.randomUUID();
+      try {
+        await setDoc(doc(db, "invites", token), {
+          groupId: grp.id,
+          expiresAt: Timestamp.fromMillis(Date.now() + 24 * 3600 * 1000)
+        });
+        const link = `${location.origin}${location.pathname}?group=${grp.id}&invite=${token}`;
+        prompt("Skopiuj link zaproszenia:", link);
+      } catch (err) {
+        showStatus("Błąd tworzenia zaproszenia: " + err.message);
+      }
+    });
+
+    async function acceptInvite(uid) {
+      const params = new URLSearchParams(location.search);
+      const groupId = params.get("group");
+      const token = params.get("invite");
+      if (!groupId || !token) return;
+      history.replaceState(null, "", location.pathname);
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, "groups", groupId), {
+          memberUids: arrayUnion(uid),
+          lastInvite: token
+        });
+        batch.delete(doc(db, "invites", token));
+        await batch.commit();
+        showStatus("Dołączono do grupy.");
+      } catch (err) {
+        showStatus("Link nieważny, zużyty lub już należysz do tej grupy.");
+      }
+    }
+
     if (hasFirebase) {
       onAuthStateChanged(auth, (user) => {
         if (user) {
@@ -490,6 +533,7 @@
           appView.style.display = "grid";
           userEmailEl.textContent = user.email || user.uid;
           listenGroups(user.uid);
+          acceptInvite(user.uid);
         } else {
           currentUser = null;
           selectedGroupId = null;
@@ -657,6 +701,7 @@
 
         <div id="insideGroupPanel" style="display:none;">
           <h2 id="activeGroupHeading">Grupa</h2>
+          <button id="inviteBtn" type="button" class="btn-secondary" style="margin-bottom:12px;">Utwórz link zaproszenia</button>
           <form id="addDeviceForm" class="grid-3" style="margin-bottom:14px;">
             <div>
               <label for="pairCodeInput">Kod połączenia</label>
@@ -668,6 +713,7 @@
             </div>
             <button id="addDeviceBtn" class="btn-primary" type="submit">Dodaj urządzenie</button>
           </form>
+          <div id="addMsg" class="status" style="margin-bottom:10px;"></div>
 
           <h2 style="margin-top:6px;">Urządzenia (<span id="deviceCount">0</span>)</h2>
           <div id="deviceList" class="device-list"></div>
