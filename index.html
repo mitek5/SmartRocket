@@ -529,6 +529,16 @@
       showStatus(`Wysłano kolor #${selectedColor} do ${active.name}.`);
     });
 
+    document.querySelectorAll(".tab-btn").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((t) => {
+          t.classList.toggle("active", t === tab);
+          document.getElementById(t.dataset.tab).style.display =
+            t === tab ? (t.dataset.tab === "panelTab" ? "grid" : "block") : "none";
+        });
+      });
+    });
+
     authForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!hasFirebase) {
@@ -733,6 +743,11 @@
     .color-bar label { margin: 0; }
     .color-bar input { flex: 1; min-width: 120px; width: auto; padding: 0; }
     #colorPreview { width: 32px; height: 32px; border-radius: 8px; border: 1px solid #cbd5e1; }
+    .tabs { display: flex; gap: 8px; }
+    .tab-btn { background: #e2e8f0; color: #0f172a; }
+    .tab-btn.active { background: #4f46e5; color: #fff; }
+    h3 { margin: 16px 0 8px; font-size: 14px; color: #4f46e5; }
+    .steps { margin: 0; padding-left: 22px; display: grid; gap: 8px; font-size: 14px; line-height: 1.5; }
   </style>
 </head>
 <body>
@@ -772,6 +787,45 @@
         <div id="statusMsg" class="status">Gotowe.</div>
       </div>
 
+      <div class="tabs">
+        <button type="button" class="tab-btn active" data-tab="panelTab">Panel</button>
+        <button type="button" class="tab-btn" data-tab="helpTab">Instrukcja</button>
+      </div>
+
+      <div id="helpTab" class="card" style="display:none;">
+        <h2>Jak dodać urządzenie do grupy</h2>
+        <p class="muted">Przygotuj nazwę i hasło swojej domowej sieci Wi-Fi (musi być 2,4 GHz).</p>
+
+        <h3>Przygotuj urządzenie</h3>
+        <ol class="steps">
+          <li>Podłącz ESP32 do zasilania i odczekaj kilka sekund.</li>
+          <li>Przytrzymaj przycisk <strong>BOOT</strong> przez co najmniej 3 sekundy, aż dioda dwa razy mignie, i puść go.
+            <div class="muted">To kasuje zapisane Wi-Fi i tworzy nowy kod połączenia.</div></li>
+        </ol>
+
+        <h3>Skonfiguruj Wi-Fi</h3>
+        <ol class="steps" start="3">
+          <li>Na telefonie lub komputerze połącz się z siecią <strong>SmartRocket-XXXX</strong> (bez hasła).
+            <div class="muted">Nie widzisz jej? Naciśnij krótko BOOT. Jeśli telefon zgłosi brak internetu, zostań w tej sieci.</div></li>
+          <li>Poczekaj, aż strona konfiguracji otworzy się sama (czasem trzeba stuknąć powiadomienie „Zaloguj się do sieci”).
+            <div class="muted">Nie otworzyła się? Wpisz w przeglądarce <strong>http://192.168.4.1</strong></div></li>
+          <li>Wpisz nazwę i hasło domowej sieci, a potem kliknij <strong>ZAPISZ WI-FI</strong>.</li>
+          <li>Skopiuj kod połączenia (np. <strong>SR-7K2M9P</strong>).</li>
+          <li>Kliknij <strong>MAM JUŻ KOD, ZALOGUJ URZĄDZENIE DO SIECI</strong>.
+            <div class="muted">Na konfigurację masz 3 minuty. Po tym czasie sieć SmartRocket się wyłączy.</div></li>
+        </ol>
+
+        <h3>Dodaj do grupy</h3>
+        <ol class="steps" start="8">
+          <li>Połącz telefon lub komputer z powrotem z internetem i wróć na tę stronę.</li>
+          <li>W zakładce <strong>Panel</strong> wybierz grupę (lub utwórz nową).</li>
+          <li>Wklej kod w pole <strong>Kod połączenia</strong>, wpisz własną nazwę urządzenia i kliknij <strong>Dodaj urządzenie</strong>.</li>
+        </ol>
+
+        <p class="muted">Nie znaleziono kodu? Sprawdź, czy ESP32 ma zasilanie, odczekaj około 30 sekund i spróbuj ponownie. Jeśli to nie pomoże, zacznij od kroku 2 i sprawdź hasło Wi-Fi.</p>
+      </div>
+
+      <div id="panelTab" style="display:grid; gap:16px;">
       <div class="card">
         <h2>Grupy</h2>
         <div id="groupsContainer" class="groups-list"></div>
@@ -823,6 +877,7 @@
           <input id="levelInput" type="range" min="5" max="255" value="30" />
           <button id="colorBtn" type="button" class="btn-primary">Zatwierdź</button>
         </div>
+      </div>
       </div>
     </div>
   </div>
